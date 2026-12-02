@@ -155,10 +155,33 @@ body.dragging #main { outline: 3px dashed var(--accent); outline-offset: -8px; }
 
 #popup {
   position: fixed; z-index: 60; width: min(380px, calc(100vw - 24px));
+  max-height: min(72vh, 560px); overflow: auto;
   background: var(--paper); color: var(--ink);
   border: 1px solid var(--line); border-radius: 14px;
   box-shadow: var(--shadow); padding: 14px 16px 12px;
   font-family: var(--font-ui);
+}
+#popup.wide { width: min(440px, calc(100vw - 24px)); }
+#popup .tr-block { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+#popup .tr-block.bare { margin-top: 0; padding-top: 0; border-top: 0; }
+#popup .tr-kicker { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+#popup .sent-en {
+  font-family: var(--font-read); font-size: 14.5px; line-height: 1.55;
+  max-height: 7.6em; overflow: auto; margin: 0 0 10px;
+  user-select: text; -webkit-user-select: text;
+}
+#popup .sent-zh {
+  font-size: 15.5px; line-height: 1.7; margin: 0;
+  user-select: text; -webkit-user-select: text;
+}
+#popup .sent-zh.pending, #popup .sent-zh.err { color: var(--muted); font-size: 14px; line-height: 1.65; }
+#popup .tr-note { margin-top: 8px; font-size: 12px; color: var(--muted); }
+#popup .sent-links { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+#popup .sent-links a, #popup .sent-links .btn {
+  color: var(--accent); font-size: 13px; text-decoration: none;
+  border: 1px solid var(--line); background: var(--bg);
+  border-radius: 8px; padding: 0 10px; height: 32px;
+  display: inline-flex; align-items: center;
 }
 #popup .head { display: flex; align-items: baseline; gap: 10px; }
 #popup .lemma-word { font-size: 22px; font-weight: 700; font-family: var(--font-read); }
@@ -172,9 +195,9 @@ body.dragging #main { outline: 3px dashed var(--accent); outline-offset: -8px; }
 #popup .ext a { color: var(--accent); }
 #popup .close-x { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; color: var(--muted); }
 @media (max-width: 640px) {
-  #popup {
+  #popup, #popup.wide {
     left: 0 !important; right: 0 !important; top: auto !important; bottom: 0;
-    width: 100%; max-width: none;
+    width: 100% !important; max-width: none;
     border-radius: 16px 16px 0 0;
     padding: 14px 18px calc(14px + var(--safe-bot));
     animation: sheet .22s ease;
@@ -184,7 +207,7 @@ body.dragging #main { outline: 3px dashed var(--accent); outline-offset: -8px; }
     background: var(--faint); margin: 0 auto 10px;
   }
 }
-@keyframes sheet { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes sheet { from { transform: translateY(12px); } to { transform: none; } }
 
 #overlay { position: fixed; inset: 0; background: rgba(20,16,12,.35); z-index: 50; }
 #drawer {
@@ -277,8 +300,8 @@ body.dragging #main { outline: 3px dashed var(--accent); outline-offset: -8px; }
       <path d="M24 22h16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
     </svg>
     <h1>点开单词，就能看到中文</h1>
-    <p>把英文 PDF 拖到下面，或点右上角「打开 PDF」。正文会按段落重新排好，每个单词都能点；点一下就显示音标和中文意思。查过的词会淡淡标出来，也可以收进生词本。</p>
-    <p class="hint">离线也能用，词典已做进这个页面里。适合读《绿野仙踪》这样的原著，之后换别的英文 PDF 也可以。</p>
+    <p>把英文 PDF 拖到下面，或点右上角「打开 PDF」。正文会按段落重新排好，每个单词都能点；点一下就显示音标和中文意思。选中一整句，或在释义里点「翻译本句」，可以看到整句中文。查过的词会淡淡标出来，也可以收进生词本。</p>
+    <p class="hint">词典在页面里，离线也能查词。整句翻译需要联网。适合读《绿野仙踪》这样的原著，之后换别的英文 PDF 也可以。</p>
     <div class="drop-card" id="dropCard">
       <strong>把 PDF 拖到这里</strong>
       <p class="hint">也可以先点「打开 PDF」从文件夹里选。请用可选中文字的 PDF，扫描图片版提取不到词。</p>
@@ -864,7 +887,7 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
     h1.textContent = doc.title || "未命名";
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = (doc.pages ? doc.pages + " 页 · " : "") + "点一下单词即可查看中文意思";
+    meta.textContent = (doc.pages ? doc.pages + " 页 · " : "") + "点单词查释义，选中句子可翻译";
     head.append(h1, meta);
     art.appendChild(head);
 
@@ -952,8 +975,507 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
     hideOverlay(false);
   }
 
+  /* ---------------- sentence translation ---------------- */
+  const TR_MEMO_KEY = "ewr-tr-cache";
+  const TR_PREF_KEY = "ewr-tr-via";
+  const TR_MAX = 1800;
+  const trMemo = new Map();
+  let trSeq = 0;
+  let activeTr = null;
+  try {
+    const savedTr = JSON.parse(sessionStorage.getItem(TR_MEMO_KEY) || "[]");
+    if (Array.isArray(savedTr)) {
+      for (const pair of savedTr) {
+        if (pair && pair[0] && pair[1]) trMemo.set(pair[0], pair[1]);
+      }
+    }
+  } catch (e) { /* ignore */ }
+
+  function rememberTranslation(src, zh) {
+    trMemo.set(src, zh);
+    const pairs = [...trMemo.entries()].slice(-40);
+    trMemo.clear();
+    for (const pair of pairs) trMemo.set(pair[0], pair[1]);
+    try { sessionStorage.setItem(TR_MEMO_KEY, JSON.stringify(pairs)); } catch (e) { /* ignore */ }
+  }
+  function loadTrPref() {
+    try { return sessionStorage.getItem(TR_PREF_KEY) || ""; } catch (e) { return ""; }
+  }
+  function saveTrPref(via) {
+    try { sessionStorage.setItem(TR_PREF_KEY, via); } catch (e) { /* ignore */ }
+  }
+
+  function clipSource(raw) {
+    const text = String(raw || "").replace(/\s+/g, " ").trim();
+    if (text.length <= TR_MAX) return { text, truncated: false };
+    let cut = text.lastIndexOf(". ", TR_MAX);
+    if (cut < Math.floor(TR_MAX * 0.55)) cut = TR_MAX;
+    else cut += 1;
+    return { text: text.slice(0, cut).trim(), truncated: true };
+  }
+
+  function externalTranslateLinks(text) {
+    const q = encodeURIComponent(text);
+    return {
+      youdao: "https://dict.youdao.com/result?word=" + q + "&lang=en",
+      google: "https://translate.google.com/?sl=en&tl=zh-CN&text=" + q + "&op=translate"
+    };
+  }
+
+  function translationErrorMessage(code) {
+    if (code === "OFFLINE") return "当前没有网络，没法翻译。可以先打开下面的网页查看这句。";
+    if (code === "QUOTA") return "免费翻译今天的额度用完了，暂时译不了。可以到有道或谷歌打开这句。";
+    if (code === "EMPTY") return "没有可翻译的英文。";
+    return "翻译没有成功，免费接口暂时连不上。可以到有道或谷歌打开这句。";
+  }
+
+  function isAbort(err) {
+    return !!(err && err.code === "ABORT");
+  }
+  function classifyNet(err) {
+    if (!err) return "NETWORK";
+    if (err.code === "QUOTA" || err.code === "OFFLINE" || err.code === "EMPTY") return err.code;
+    if (err.name === "AbortError" || err.code === "ABORT" || err.code === "TIMEOUT") return "TIMEOUT";
+    const msg = String(err.message || err);
+    if (/failed to fetch|networkerror|network error|load failed|offline/i.test(msg)) return "NETWORK";
+    return "HTTP";
+  }
+  function failureCode(failures) {
+    if (navigator.onLine === false) return "OFFLINE";
+    const codes = failures.map(classifyNet);
+    if (!codes.length || codes.every((c) => c === "NETWORK" || c === "TIMEOUT")) return "NETWORK";
+    if (codes.includes("QUOTA")) return "QUOTA";
+    return "NETWORK";
+  }
+  function cancelActiveTranslation() {
+    if (!activeTr) return;
+    try { activeTr.abort(); } catch (e) { /* ignore */ }
+    activeTr = null;
+  }
+  function withTimeout(work, ms, outer) {
+    const ctrl = new AbortController();
+    let timer = 0;
+    let onOuter = null;
+    const timed = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        ctrl.abort();
+        const err = new Error("timeout");
+        err.code = "TIMEOUT";
+        reject(err);
+      }, ms);
+      if (!outer) return;
+      onOuter = () => {
+        ctrl.abort();
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        err.code = "ABORT";
+        reject(err);
+      };
+      if (outer.aborted) onOuter();
+      else outer.addEventListener("abort", onOuter, { once: true });
+    });
+    const task = Promise.resolve().then(() => work(ctrl.signal));
+    task.catch(() => {});
+    timed.catch(() => {});
+    return Promise.race([task, timed]).finally(() => {
+      clearTimeout(timer);
+      if (outer && onOuter) outer.removeEventListener("abort", onOuter);
+    });
+  }
+
+  // Verified from a browser on this project: both reply with Chinese and
+  // Access-Control-Allow-Origin: *. MyMemory is the quota-limited fallback.
+  async function edgeTranslate(text, signal) {
+    const res = await fetch("https://edge.microsoft.com/translate/translatetext?from=en&to=zh-Hans", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([text]),
+      signal,
+      credentials: "omit",
+      cache: "no-store",
+      referrerPolicy: "no-referrer"
+    });
+    if (!res.ok) {
+      const err = new Error("edge");
+      err.code = res.status === 429 ? "QUOTA" : "HTTP";
+      throw err;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) {
+      const err = new Error("edge");
+      err.code = "HTTP";
+      throw err;
+    }
+    const zh = Array.isArray(data)
+      ? data.map((item) => (item && item.translations && item.translations[0] && item.translations[0].text) || "").join("")
+      : "";
+    if (!/[\u4e00-\u9fff]/.test(zh)) {
+      const err = new Error("edge");
+      err.code = "EMPTY_RESULT";
+      throw err;
+    }
+    return zh.trim();
+  }
+
+  function pickZh(data) {
+    if (typeof data === "string") return /[\u4e00-\u9fff]/.test(data) ? data : "";
+    if (Array.isArray(data) && data.every((x) => typeof x === "string")) {
+      const zh = data.filter((s) => /[\u4e00-\u9fff]/.test(s));
+      if (zh.length) return zh.join("");
+    }
+    const strs = [];
+    const walk = (v) => {
+      if (typeof v === "string") strs.push(v);
+      else if (Array.isArray(v)) v.forEach(walk);
+    };
+    walk(data);
+    const zh = strs.filter((s) => /[\u4e00-\u9fff]/.test(s));
+    if (!zh.length) return "";
+    return zh.sort((a, b) => b.length - a.length)[0];
+  }
+
+  async function googleTranslate(text, signal) {
+    const url = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q=" + encodeURIComponent(text);
+    const res = await fetch(url, { signal, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+    if (!res.ok) {
+      const err = new Error("google");
+      err.code = res.status === 429 ? "QUOTA" : "HTTP";
+      throw err;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) {
+      const err = new Error("google");
+      err.code = "HTTP";
+      throw err;
+    }
+    const zh = pickZh(data).trim();
+    if (!/[\u4e00-\u9fff]/.test(zh)) {
+      const err = new Error("google");
+      err.code = "EMPTY_RESULT";
+      throw err;
+    }
+    return zh;
+  }
+
+  function splitForMemory(text, max) {
+    if (text.length <= max) return [text];
+    const bits = text.split(/(?<=[.!?…])\s+/);
+    const out = [];
+    let cur = "";
+    const pushHard = (s) => {
+      for (let i = 0; i < s.length; i += max) out.push(s.slice(i, i + max));
+    };
+    for (const bit of bits) {
+      if (!bit) continue;
+      if (bit.length > max) {
+        if (cur) { out.push(cur); cur = ""; }
+        pushHard(bit);
+        continue;
+      }
+      if ((cur ? cur.length + 1 : 0) + bit.length > max) {
+        if (cur) out.push(cur);
+        cur = bit;
+      } else cur = cur ? cur + " " + bit : bit;
+    }
+    if (cur) out.push(cur);
+    return out.slice(0, 6);
+  }
+
+  async function myMemoryTranslate(text, signal) {
+    const parts = splitForMemory(text, 450);
+    const out = [];
+    for (const part of parts) {
+      const url = "https://api.mymemory.translated.net/get?langpair=" + encodeURIComponent("en|zh-CN") + "&q=" + encodeURIComponent(part);
+      const res = await fetch(url, {
+        signal,
+        credentials: "omit",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+        headers: { Accept: "application/json" }
+      });
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      const raw = data && data.responseData && data.responseData.translatedText;
+      const warning = raw && /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID SOURCE LANGUAGE/i.test(String(raw));
+      if (!res.ok || !raw || warning || (data && data.responseStatus && Number(data.responseStatus) !== 200)) {
+        const err = new Error("mymemory");
+        err.code = (res.status === 429 || warning) ? "QUOTA" : "HTTP";
+        throw err;
+      }
+      if (!/[\u4e00-\u9fff]/.test(raw)) {
+        const err = new Error("mymemory");
+        err.code = "EMPTY_RESULT";
+        throw err;
+      }
+      out.push(String(raw).trim());
+    }
+    return out.join("");
+  }
+
+  const TR_PROVIDERS = [
+    { name: "edge", fn: edgeTranslate },
+    { name: "google", fn: googleTranslate },
+    { name: "mymemory", fn: myMemoryTranslate }
+  ];
+
+  function raceProviders(list, q, outer) {
+    const local = new AbortController();
+    const onOuter = () => local.abort();
+    if (outer) {
+      if (outer.aborted) local.abort();
+      else outer.addEventListener("abort", onOuter, { once: true });
+    }
+    const finish = () => { if (outer) outer.removeEventListener("abort", onOuter); };
+    return new Promise((resolve, reject) => {
+      if (!list.length) {
+        finish();
+        reject([]);
+        return;
+      }
+      let pending = list.length;
+      let settled = false;
+      const failures = [];
+      for (const p of list) {
+        withTimeout((signal) => p.fn(q, signal), 8000, local.signal).then(
+          (zh) => {
+            if (settled) return;
+            settled = true;
+            local.abort();
+            finish();
+            resolve({ zh, name: p.name });
+          },
+          (err) => {
+            failures.push(err);
+            pending -= 1;
+            if (settled || pending > 0) return;
+            finish();
+            if (local.signal.aborted && failures.every(isAbort)) {
+              const aborted = new Error("aborted");
+              aborted.name = "AbortError";
+              aborted.code = "ABORT";
+              reject(aborted);
+            } else reject(failures);
+          }
+        );
+      }
+    });
+  }
+
+  async function translateEnToZh(raw) {
+    const clipped = clipSource(raw);
+    const q = clipped.text;
+    if (!/[A-Za-z]/.test(q)) {
+      const err = new Error("empty");
+      err.code = "EMPTY";
+      throw err;
+    }
+    if (trMemo.has(q)) return { zh: trMemo.get(q), text: q, truncated: clipped.truncated, cached: true };
+    if (navigator.onLine === false) {
+      const err = new Error("offline");
+      err.code = "OFFLINE";
+      throw err;
+    }
+
+    cancelActiveTranslation();
+    const parent = new AbortController();
+    activeTr = parent;
+    const failures = [];
+    const abortErr = () => {
+      const err = new Error("aborted");
+      err.name = "AbortError";
+      err.code = "ABORT";
+      return err;
+    };
+    const guard = async (p) => {
+      try {
+        return await p;
+      } catch (e) {
+        if (parent.signal.aborted || isAbort(e)) throw abortErr();
+        throw e;
+      }
+    };
+    const done = (zh, via) => {
+      rememberTranslation(q, zh);
+      saveTrPref(via);
+      return { zh, text: q, truncated: clipped.truncated, via };
+    };
+
+    try {
+      const prefName = loadTrPref();
+      if (prefName) {
+        const known = TR_PROVIDERS.find((p) => p.name === prefName);
+        if (known) {
+          try {
+            const zh = await guard(withTimeout((signal) => known.fn(q, signal), 8000, parent.signal));
+            return done(zh, known.name);
+          } catch (e) {
+            if (isAbort(e)) throw e;
+            failures.push(e);
+          }
+        }
+      }
+
+      const racers = TR_PROVIDERS.filter((p) => (p.name === "edge" || p.name === "google") && p.name !== prefName);
+      const toRace = racers.length ? racers : TR_PROVIDERS.filter((p) => p.name === "edge" || p.name === "google");
+      try {
+        const hit = await guard(raceProviders(toRace, q, parent.signal));
+        return done(hit.zh, hit.name);
+      } catch (e) {
+        if (isAbort(e)) throw e;
+        if (Array.isArray(e)) failures.push(...e);
+        else failures.push(e);
+      }
+
+      if (prefName !== "mymemory") {
+        try {
+          const zh = await guard(withTimeout((signal) => myMemoryTranslate(q, signal), 8000, parent.signal));
+          return done(zh, "mymemory");
+        } catch (e) {
+          if (isAbort(e)) throw e;
+          failures.push(e);
+        }
+      }
+
+      const err = new Error("fail");
+      err.code = failureCode(failures);
+      throw err;
+    } finally {
+      if (activeTr === parent) activeTr = null;
+    }
+  }
+
+  const ABBR_END = /(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|U\.S|A\.M|P\.M|a\.m|p\.m)$/;
+  function isSentenceBoundary(text, i) {
+    const ch = text[i];
+    if (ch !== "." && ch !== "!" && ch !== "?" && ch !== "…") return false;
+    if (ch === ".") {
+      const prev = text[i - 1] || "";
+      const next = text[i + 1] || "";
+      if (/\d/.test(prev) && /\d/.test(next)) return false;
+      if (/[A-Z]/.test(prev) && (i < 2 || /[\s([\u201c"'‘]/.test(text[i - 2] || " "))) return false;
+      if (ABBR_END.test(text.slice(Math.max(0, i - 12), i))) return false;
+    }
+    return true;
+  }
+
+  function sentenceAt(span) {
+    const block = (span && span.closest && span.closest("p, h2, li")) || (span && span.parentElement);
+    if (!block) return String(span && span.textContent || "").trim();
+    let idx = 0;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (n.parentNode === span) break;
+      idx += n.textContent.length;
+    }
+    const text = block.textContent || "";
+    let start = 0;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (!isSentenceBoundary(text, i)) continue;
+      let j = i + 1;
+      while (j < text.length && /["”’')\]]/.test(text[j])) j++;
+      if (j <= idx) { start = j; break; }
+    }
+    while (start < text.length && /\s/.test(text[start])) start++;
+    let end = text.length;
+    for (let i = Math.max(idx, start); i < text.length; i++) {
+      if (!isSentenceBoundary(text, i)) continue;
+      let j = i + 1;
+      while (j < text.length && /[.!?…]/.test(text[j])) j++;
+      while (j < text.length && /["”’')\]]/.test(text[j])) j++;
+      end = j;
+      break;
+    }
+    const sent = text.slice(start, end).replace(/\s+/g, " ").trim();
+    return sent || String(span.textContent || "").trim();
+  }
+
+  function phraseSelection() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    let raw = sel.toString();
+    if (raw.length > 8000) raw = raw.slice(0, 8000);
+    const text = raw.replace(/\s+/g, " ").trim();
+    const words = text.match(/[A-Za-z]+(?:['’][A-Za-z]+)?/g) || [];
+    if (words.length < 2) return null;
+    const node = sel.anchorNode;
+    const host = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!host || !host.closest || !host.closest("#reader") || host.closest("#popup")) return null;
+    let rect = null;
+    try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch (e) { rect = null; }
+    return { text, rect };
+  }
+
+  function extLink(href, label) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = label;
+    return a;
+  }
+
+  function renderTranslateInto(container, sourceText, opts) {
+    const token = ++trSeq;
+    const onUpdate = opts && opts.onUpdate;
+    container.hidden = false;
+    container.textContent = "";
+    const kEn = document.createElement("div");
+    kEn.className = "tr-kicker";
+    kEn.textContent = "英文";
+    const en = document.createElement("div");
+    en.className = "sent-en";
+    en.textContent = String(sourceText || "").replace(/\s+/g, " ").trim();
+    const kZh = document.createElement("div");
+    kZh.className = "tr-kicker";
+    kZh.textContent = "中文";
+    const zh = document.createElement("div");
+    zh.className = "sent-zh pending";
+    zh.setAttribute("aria-live", "polite");
+    zh.textContent = "正在翻译…";
+    container.append(kEn, en, kZh, zh);
+    if (onUpdate) onUpdate();
+
+    translateEnToZh(sourceText).then((res) => {
+      if (token !== trSeq) return;
+      en.textContent = res.text || en.textContent;
+      zh.className = "sent-zh";
+      zh.dataset.via = res.via || (res.cached ? "cache" : "");
+      zh.textContent = res.zh;
+      const note = document.createElement("div");
+      note.className = "tr-note";
+      note.textContent = res.truncated
+        ? "选区比较长，这里只翻译了前面一部分。机器翻译，仅供参考。"
+        : "机器翻译，仅供参考。";
+      container.appendChild(note);
+      if (onUpdate) onUpdate();
+    }).catch((err) => {
+      if (token !== trSeq || isAbort(err)) return;
+      zh.className = "sent-zh err";
+      zh.textContent = translationErrorMessage(err && err.code);
+      const shown = en.textContent.trim();
+      if (shown && err.code !== "EMPTY") {
+        const row = document.createElement("div");
+        row.className = "sent-links";
+        const links = externalTranslateLinks(shown);
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn";
+        retry.textContent = "再试一次";
+        retry.onclick = () => renderTranslateInto(container, sourceText, opts);
+        row.append(extLink(links.youdao, "在有道打开"), extLink(links.google, "在谷歌翻译打开"), retry);
+        container.appendChild(row);
+      }
+      if (onUpdate) onUpdate();
+    });
+  }
+
   /* ---------------- popup / wordbook ---------------- */
   let popupInfo = null;
+  let popupMode = null;
+  let selectAnchor = null;
+  let shownSelection = "";
+  let ignoreDocClose = false;
 
   function neighborWords(span) {
     const prev = [];
@@ -974,6 +1496,11 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
   }
 
   function showPopup(span) {
+    const keepSentence = popupMode === "word" && popupInfo && popupInfo.span === span && el("sentTr") && !el("sentTr").hidden;
+    trSeq++;
+    popupMode = "word";
+    shownSelection = "";
+    selectAnchor = null;
     reader().querySelectorAll("span.w.active").forEach((s) => s.classList.remove("active"));
     span.classList.add("active");
     const info = lookupWord(span.textContent, neighborWords(span));
@@ -983,6 +1510,8 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
     span.classList.add("looked");
 
     const pop = el("popup");
+    pop.classList.remove("wide");
+    pop.setAttribute("aria-label", "单词释义");
     const inBook = wordbook.some((x) => x.word === info.raw || x.key === info.key);
     let formLine = "";
     if (info.phrase) formLine = "词组：" + info.phrase.replace(/\b\w/g, (c) => c.toUpperCase());
@@ -1009,10 +1538,12 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
       '<div class="gloss"></div>' +
       '<div class="actions">' +
         '<button type="button" class="btn primary" id="btnAdd">' + (inBook ? "移出生词本" : "加入生词本") + "</button>" +
+        '<button type="button" class="btn" id="btnTrSent" aria-expanded="false">翻译本句</button>' +
         '<a class="btn" target="_blank" rel="noopener" href="' + youdao + '">有道词典</a>' +
         '<a class="btn" target="_blank" rel="noopener" href="' + bing + '">必应词典</a>' +
       "</div>" +
-      (info.found ? "" : '<div class="ext">也可以点上面的链接到网上查一查。</div>');
+      (info.found ? "" : '<div class="ext">也可以点上面的链接到网上查一查。</div>') +
+      '<div class="tr-block" id="sentTr" hidden></div>';
 
     pop.querySelector(".lemma-word").textContent = info.phrase
       ? info.phrase.replace(/(^|\s)\S/g, (s) => s.toUpperCase())
@@ -1036,39 +1567,121 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
       toggleWordbook(info);
       showPopup(span);
     };
+    el("btnTrSent").onclick = () => {
+      const box = el("sentTr");
+      if (box && !box.hidden) {
+        closeSentenceTranslation();
+        positionPopup(span, pop);
+        return;
+      }
+      openSentenceTranslation(span);
+    };
+    if (keepSentence) openSentenceTranslation(span);
     if (isMobile()) el("overlay").hidden = false;
+  }
+
+  function openSentenceTranslation(span) {
+    const pop = el("popup");
+    const box = el("sentTr");
+    const btn = el("btnTrSent");
+    if (!box || !span) return;
+    if (btn) {
+      btn.textContent = "收起译文";
+      btn.setAttribute("aria-expanded", "true");
+    }
+    pop.classList.add("wide");
+    renderTranslateInto(box, sentenceAt(span), {
+      onUpdate: () => {
+        if (popupMode === "word" && !pop.hidden) positionPopup(span, pop);
+      }
+    });
+  }
+
+  function closeSentenceTranslation() {
+    const box = el("sentTr");
+    const btn = el("btnTrSent");
+    if (box) {
+      box.hidden = true;
+      box.textContent = "";
+    }
+    if (btn) {
+      btn.textContent = "翻译本句";
+      btn.setAttribute("aria-expanded", "false");
+    }
+    el("popup").classList.remove("wide");
+    trSeq++;
+    cancelActiveTranslation();
+  }
+
+  function showSelectionPopup(sel) {
+    if (!sel || !sel.text) return;
+    if (popupMode === "select" && shownSelection === sel.text && !el("popup").hidden) return;
+    shownSelection = sel.text;
+    popupMode = "select";
+    selectAnchor = sel.rect;
+    popupInfo = null;
+    reader().querySelectorAll("span.w.active").forEach((s) => s.classList.remove("active"));
+    const pop = el("popup");
+    pop.classList.add("wide");
+    pop.setAttribute("aria-label", "句子翻译");
+    pop.innerHTML =
+      '<button class="close-x" type="button" id="popClose" aria-label="关闭">×</button>' +
+      '<div class="tr-block bare" id="sentTr"></div>';
+    pop.hidden = false;
+    el("popClose").onclick = hidePopup;
+    if (isMobile()) el("overlay").hidden = false;
+    renderTranslateInto(el("sentTr"), sel.text, {
+      onUpdate: () => {
+        if (popupMode === "select" && !pop.hidden) positionPopup(selectAnchor, pop);
+      }
+    });
   }
 
   function isMobile() {
     return window.matchMedia("(max-width: 640px)").matches;
   }
 
-  function positionPopup(span, pop) {
+  function positionPopup(anchor, pop) {
     if (isMobile()) {
-      pop.style.left = "0";
-      pop.style.top = "auto";
+      pop.style.left = "";
+      pop.style.top = "";
+      pop.style.width = "";
       return;
     }
-    const r = span.getBoundingClientRect();
-    const pw = Math.min(380, window.innerWidth - 24);
+    let r = anchor && typeof anchor.getBoundingClientRect === "function"
+      ? anchor.getBoundingClientRect()
+      : anchor;
+    if (!r) return;
+    if (!r.height && !r.width && !r.top && !r.left) {
+      r = { left: 24, top: Math.round(window.innerHeight * 0.28), bottom: Math.round(window.innerHeight * 0.28) };
+    }
+    const pw = Math.min(pop.classList.contains("wide") ? 440 : 380, window.innerWidth - 24);
     pop.style.width = pw + "px";
-    let left = r.left;
+    let left = r.left || 0;
     if (left + pw > window.innerWidth - 12) left = window.innerWidth - pw - 12;
     if (left < 12) left = 12;
     pop.style.left = left + "px";
-    pop.style.top = "0";
-    const h = pop.offsetHeight;
-    let top = r.bottom + 8;
-    if (top + h > window.innerHeight - 12 && r.top - 8 - h > 12) top = r.top - 8 - h;
+    const h = pop.offsetHeight || 180;
+    let top = (r.bottom || 0) + 8;
+    if (top + h > window.innerHeight - 12 && (r.top || 0) - 8 - h > 12) top = r.top - 8 - h;
+    if (top < 8) top = 8;
     pop.style.top = top + "px";
   }
 
   function hidePopup() {
-    el("popup").hidden = true;
+    trSeq++;
+    cancelActiveTranslation();
+    const pop = el("popup");
+    pop.hidden = true;
+    pop.classList.remove("wide");
+    pop.setAttribute("aria-label", "单词释义");
     reader().querySelectorAll("span.w.active").forEach((s) => s.classList.remove("active"));
+    popupMode = null;
+    popupInfo = null;
+    selectAnchor = null;
+    shownSelection = "";
     if (el("drawer").classList.contains("open") || el("chapterSheet").classList.contains("open")) return;
     el("overlay").hidden = true;
-    popupInfo = null;
   }
 
   function toggleWordbook(info) {
@@ -1297,15 +1910,37 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
     });
 
     reader().addEventListener("click", (e) => {
+      const phrase = phraseSelection();
+      if (phrase) {
+        ignoreDocClose = true;
+        showSelectionPopup(phrase);
+        setTimeout(() => { ignoreDocClose = false; }, 0);
+        return;
+      }
       const s = e.target.closest("span.w");
       if (s && reader().contains(s)) showPopup(s);
+    });
+
+    let selTimer = 0;
+    document.addEventListener("selectionchange", () => {
+      clearTimeout(selTimer);
+      selTimer = setTimeout(() => {
+        const phrase = phraseSelection();
+        if (!phrase) return;
+        showSelectionPopup(phrase);
+      }, 320);
     });
 
     document.addEventListener("click", (e) => {
       const pop = el("popup");
       if (pop.hidden) return;
+      if (ignoreDocClose) return;
+      // A button inside the popup may replace its own DOM during the click.
+      // The original target is then detached, but the click still started here.
+      if (e.target && e.target.isConnected === false) return;
       if (pop.contains(e.target)) return;
       if (e.target.closest && e.target.closest("span.w")) return;
+      if (phraseSelection()) return;
       hidePopup();
     });
     document.addEventListener("keydown", (e) => {
@@ -1351,7 +1986,13 @@ window.__EWR_PHRASES = {"emerald city": {"ph": "", "g": "n. 翡翠城（奥兹�
       t = requestAnimationFrame(() => { t = 0; savePos(); });
     }, { passive: true });
     window.addEventListener("resize", () => {
-      if (popupInfo && !el("popup").hidden) positionPopup(popupInfo.span, el("popup"));
+      if (el("popup").hidden) return;
+      if (popupMode === "word" && popupInfo) positionPopup(popupInfo.span, el("popup"));
+      else if (popupMode === "select") {
+        const phrase = phraseSelection();
+        if (phrase && phrase.rect) selectAnchor = phrase.rect;
+        if (selectAnchor) positionPopup(selectAnchor, el("popup"));
+      }
     });
   }
 
